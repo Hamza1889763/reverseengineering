@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: re
+      POSTGRES_PASSWORD: re
+      POSTGRES_DB: re
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    networks: [internal, public]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U re"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://re:re@db:5432/re
+      STORAGE_ROOT: /data
+      CORS_ORIGINS: http://localhost:5173
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}     # used only when ANTHROPIC_API_KEY is empty
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
+      GEMINI_FAST_MODEL: ${GEMINI_FAST_MODEL:-gemini-3.1-flash-lite}   # quick model for explanations
+      SECRET_KEY: ${SECRET_KEY:-}            # signs login sessions; set a long random value in .env
+      COOKIE_SECURE: ${COOKIE_SECURE:-false} # true when served over HTTPS
+    volumes: [storage:/data]
+    ports: ["8000:8000"]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [internal, public]
+
+  # Decompilers run here, never in the API process. No internet: only the internal network.
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    environment:
+      DATABASE_URL: postgresql+psycopg://re:re@db:5432/re
+      STORAGE_ROOT: /data
+    volumes: [storage:/data]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [internal]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777", "/home/worker:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 6g
+    cpus: 4
+
+  # AI reconstruction calls the Claude API, so it needs the internet. It runs no decompilers and never
+  # reads uploaded binaries, only decompiled text.
+  ai-worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker.runner"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://re:re@db:5432/re
+      STORAGE_ROOT: /data
+      WORKER_KINDS: reconstruct
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}     # used only when ANTHROPIC_API_KEY is empty
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-hydrogen}
+      GEMINI_FAST_MODEL: ${GEMINI_FAST_MODEL:-gemini-3.1-flash-lite}   # quick model for explanations
+    volumes: [storage:/data]
+    depends_on: { db: { condition: service_healthy } }
+    networks: [internal, public]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  pgdata: {}
+  storage: {}

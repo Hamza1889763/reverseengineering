@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Budgetly</string>
+    <string name="title_add">Add transaction</string>
+    <string name="title_insights">Insights</string>
+    <string name="title_settings">Settings</string>
+    <string name="privacy_note">Your data stays on this phone. Only exchange rates are downloaded.</string>
+</resources>

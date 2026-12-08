@@ -1,0 +1,13 @@
+{
+  "version": "3",
+  "note": "Suggested monthly limits in the user's currency. Used for over-limit warnings.",
+  "limits": {
+    "FOOD": 400,
+    "TRANSPORT": 150,
+    "RENT": 900,
+    "SHOPPING": 200,
+    "HEALTH": 120,
+    "ENTERTAINMENT": 100,
+    "OTHER": 150
+  }
+}

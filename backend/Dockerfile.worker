@@ -1,0 +1,76 @@
+# Isolated analysis worker: Java + JADX + Apktool + ILSpy. Runs on an internal-only network.
+
+# --- stage: install ilspycmd with the .NET SDK, keep only the tool ---
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS ilspy
+ARG ILSPY_VERSION=9.1.0.7988
+RUN dotnet tool install ilspycmd --version ${ILSPY_VERSION} --tool-path /opt/ilspy
+
+# --- stage: pre-fetch the NuGet packs `dotnet build` needs (the worker has no internet at run time) ---
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS nugetcache
+ENV NUGET_PACKAGES=/opt/nuget-offline DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+COPY docker/nuget-prefetch.sh /tmp/nuget-prefetch.sh
+RUN sh /tmp/nuget-prefetch.sh
+
+# --- stage: fetch Ghidra, verify checksum, drop docs and non-Linux binaries ---
+FROM debian:trixie-slim AS ghidra
+ARG GHIDRA_URL=https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
+ARG GHIDRA_SHA256=2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates unzip \
+    && curl -fsSL -o /tmp/ghidra.zip "$GHIDRA_URL" \
+    && echo "$GHIDRA_SHA256  /tmp/ghidra.zip" | sha256sum -c - \
+    && unzip -q /tmp/ghidra.zip -d /opt && rm /tmp/ghidra.zip \
+    && mv /opt/ghidra_* /opt/ghidra \
+    && rm -rf /opt/ghidra/docs /opt/ghidra/Extensions/Eclipse \
+    && find /opt/ghidra -type d \( -name win_x86_64 -o -name mac_x86_64 -o -name mac_arm_64 -o -name win_arm_64 \) \
+       -prune -exec rm -rf {} +
+
+# --- final image ---
+FROM python:3.12-slim
+
+ARG JADX_VERSION=1.5.1
+ARG APKTOOL_VERSION=2.10.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jdk-headless curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL -o /tmp/jadx.zip https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip \
+    && unzip -q /tmp/jadx.zip -d /opt/jadx && rm /tmp/jadx.zip \
+    && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
+    && mkdir -p /opt/apktool \
+    && curl -fsSL -o /opt/apktool/apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar \
+    && printf '#!/bin/sh\nexec java -Xmx${APKTOOL_XMX:-2g} ${APKTOOL_JAVA_OPTS} -jar /opt/apktool/apktool.jar "$@"\n' > /usr/local/bin/apktool \
+    && chmod +x /usr/local/bin/apktool
+
+# APK zipalign + signing (v1/v2/v3 schemes) for rebuilt APKs
+ARG UBER_SIGNER_SHA256=e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835
+RUN mkdir -p /opt/apksigner \
+    && curl -fsSL -o /opt/apksigner/uber-apk-signer.jar https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar \
+    && echo "$UBER_SIGNER_SHA256  /opt/apksigner/uber-apk-signer.jar" | sha256sum -c -
+
+# .NET SDK (runs ilspycmd and rebuilds decompiled C# projects offline) + pre-fetched packs
+COPY --from=mcr.microsoft.com/dotnet/sdk:8.0 /usr/share/dotnet /usr/share/dotnet
+COPY --from=nugetcache /opt/nuget-offline /opt/nuget-offline
+COPY --from=ilspy /opt/ilspy /opt/ilspy
+COPY --from=ghidra /opt/ghidra /opt/ghidra
+# Ghidra 12.x requires JDK 25; JADX/Apktool keep using the system JDK 21.
+COPY --from=eclipse-temurin:25-jdk /opt/java/openjdk /opt/jdk25
+RUN echo "JAVA_HOME_OVERRIDE=/opt/jdk25" >> /opt/ghidra/support/launch.properties
+ENV DOTNET_ROOT=/usr/share/dotnet \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
+    GHIDRA_HOME=/opt/ghidra \
+    MAXMEM=3G \
+    PATH="/opt/ilspy:/usr/share/dotnet:/opt/ghidra/support:${PATH}"
+
+WORKDIR /srv
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app ./app
+COPY tests ./tests
+
+RUN useradd -m worker && mkdir -p /data && chown worker /data
+USER worker
+ENV JAVA_OPTS="-Xmx3g"
+CMD ["python", "-m", "app.worker.runner"]
