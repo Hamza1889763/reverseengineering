@@ -1,0 +1,32 @@
+# DOMAIN comes from .env (e.g. restudio.example.com). Caddy gets and renews the HTTPS certificate itself.
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	# uploads can be up to 500 MB
+	request_body {
+		max_size 520MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000 {
+			transport http {
+				read_timeout 15m
+				write_timeout 15m
+			}
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

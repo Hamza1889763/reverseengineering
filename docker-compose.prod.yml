@@ -1,0 +1,45 @@
+# Production overrides. Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Needs in .env: DOMAIN, POSTGRES_PASSWORD, SECRET_KEY, and an AI key.
+x-db-url: &db_url postgresql+psycopg://re:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/re
+
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports: !reset []          # database is never reachable from the internet
+    restart: unless-stopped
+
+  api:
+    environment:
+      DATABASE_URL: *db_url
+      CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
+      COOKIE_SECURE: "true"
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+    ports: !reset []          # only reachable through the web server below
+    restart: unless-stopped
+
+  worker:
+    environment:
+      DATABASE_URL: *db_url
+    restart: unless-stopped
+
+  ai-worker:
+    environment:
+      DATABASE_URL: *db_url
+    restart: unless-stopped
+
+  # Serves the website, proxies /api to the API, and handles HTTPS certificates automatically.
+  web:
+    build: ./frontend
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy_data:/data, caddy_config:/config]
+    depends_on: [api]
+    networks: [public]
+    restart: unless-stopped
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
